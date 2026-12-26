@@ -1,4 +1,5 @@
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from django.core.cache import cache
 from django.test import SimpleTestCase
@@ -156,3 +157,19 @@ class Routes(SimpleTestCase):
             services.find_routes(*ends, 0, wanted=1)
         self.assertTrue(long.called)
         self.assertFalse(short.called)
+
+
+class AddressSearch(SimpleTestCase):
+    def setUp(self):
+        cache.clear()
+
+    def test_uses_the_backup_when_the_first_search_refuses(self):
+        refused = HTTPError("https://example.test", 403, "Forbidden", {}, None)
+        with patch.object(services, "_photon", side_effect=refused, __name__="_photon"), patch.object(services, "_nominatim", return_value=(["Denver", "Denver", "Colorado"], 39.7, -105.0)):
+            self.assertEqual(services.geocode("Denver, CO"), {"label": "Denver, Colorado", "lat": 39.7, "lon": -105.0})
+
+    def test_says_so_when_both_refuse(self):
+        refused = HTTPError("https://example.test", 403, "Forbidden", {}, None)
+        with patch.object(services, "_photon", side_effect=refused, __name__="_photon"), patch.object(services, "_nominatim", side_effect=refused, __name__="_nominatim"):
+            with self.assertRaisesMessage(PlanError, "isn't answering"):
+                services.geocode("Denver, CO")

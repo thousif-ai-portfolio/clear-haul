@@ -1,5 +1,7 @@
 # Clear Haul
 
+**Live app:** https://clear-haul-yiq6.onrender.com (the first visit can take about a minute, because the free server sleeps)
+
 Clear Haul helps a truck driver choose the safest route. It compares three routes using the weather **at the hour the truck reaches each point**, the load weight and the travel time.
 
 Built with Django and React. It needs no API keys.
@@ -20,7 +22,7 @@ Tests: `python manage.py test`, and `npm test` in `frontend`.
 
 ## How it works
 
-1. **Places.** [Photon](https://photon.komoot.io) turns the text into coordinates.
+1. **Places.** [Photon](https://photon.komoot.io) turns the text into coordinates. If it refuses the request, [Nominatim](https://nominatim.org) does it.
 2. **Routes.** [Valhalla](https://valhalla.github.io/valhalla/) returns up to three truck routes for the load. If there are fewer, the app asks for routes through a point on each side of the main one. Near copies are dropped.
 3. **Arrival times.** Each road step has its own driving time, so arrival at a checkpoint depends on the roads before it, not on an average speed.
 4. **Weather.** [Open-Meteo](https://open-meteo.com) gives hourly wind, rain and snow at every checkpoint.

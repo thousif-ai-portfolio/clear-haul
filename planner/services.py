@@ -1,8 +1,11 @@
 """The three outside services. All are free and need no key."""
 
 import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from math import floor
+from threading import Lock
+from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -12,6 +15,7 @@ from django.core.cache import cache
 from .geo import Path, bearing, decode, miles_between, move
 
 GEOCODER = "https://photon.komoot.io/api/"
+BACKUP_GEOCODER = "https://nominatim.openstreetmap.org/search"
 ROUTER = "https://valhalla1.openstreetmap.de/route"
 LONG_ROUTER = "https://router.project-osrm.org/route/v1/driving/"
 WEATHER = "https://api.open-meteo.com/v1/forecast"
@@ -19,6 +23,9 @@ EMPTY_TRUCK_LB = 33_000
 TRUCK_ROUTER_MILES = 930
 TRUCK_TIME = 1.1  # How much longer a truck takes than a car.
 USA = "-125,24,-66,50"
+
+log = logging.getLogger(__name__)
+_nominatim_turn = Lock()
 
 
 class PlanError(Exception):
@@ -32,20 +39,48 @@ def _get_json(url, body=None, timeout=25):
         return json.load(response)
 
 
+def _photon(text):
+    query = {"q": text, "limit": 5, "lang": "en", "bbox": USA}
+    features = _get_json(f"{GEOCODER}?{urlencode(query)}", timeout=10)["features"]
+    match = next((f for f in features if f["properties"].get("countrycode") == "US"), None)
+    if not match:
+        return None
+    info, (lon, lat) = match["properties"], match["geometry"]["coordinates"]
+    street = " ".join(filter(None, (info.get("housenumber"), info.get("street"))))
+    return [info.get("name") or street, info.get("city"), info.get("state")], lat, lon
+
+
+def _nominatim(text):
+    query = {"q": text, "format": "jsonv2", "limit": 1, "countrycodes": "us", "viewbox": USA, "bounded": 1, "addressdetails": 1, "accept-language": "en"}
+    with _nominatim_turn:  # Its rules allow one request a second.
+        try:
+            places = _get_json(f"{BACKUP_GEOCODER}?{urlencode(query)}", timeout=10)
+        finally:
+            sleep(1)
+    if not places:
+        return None
+    info = places[0]["address"]
+    street = " ".join(filter(None, (info.get("house_number"), info.get("road"))))
+    town = info.get("city") or info.get("town") or info.get("village")
+    return [places[0].get("name") or street, town, info.get("state")], float(places[0]["lat"]), float(places[0]["lon"])
+
+
 def geocode(text):
     key = "geo:" + urlencode({"q": text.lower()})
     if found := cache.get(key):
         return found
-    try:
-        features = _get_json(f"{GEOCODER}?{urlencode({'q': text, 'limit': 5, 'lang': 'en', 'bbox': USA})}")["features"]
-    except (URLError, TimeoutError, ValueError) as error:
-        raise PlanError("The address search isn't answering. Please try again in a minute.") from error
-    match = next((f for f in features if f["properties"].get("countrycode") == "US"), None)
+    # Photon refuses some hosting companies, so there is a second search.
+    for search in (_photon, _nominatim):
+        try:
+            match = search(text)
+            break
+        except (URLError, TimeoutError, ValueError, KeyError) as error:
+            log.warning("%s failed: %s", search.__name__, error)
+    else:
+        raise PlanError("The address search isn't answering. Please try again in a minute.")
     if not match:
         raise PlanError(f"We couldn't find “{text}” in the mainland United States. Try a city and state, such as Denver, CO.")
-    info, (lon, lat) = match["properties"], match["geometry"]["coordinates"]
-    street = " ".join(filter(None, (info.get("housenumber"), info.get("street"))))
-    parts = [info.get("name") or street, info.get("city"), info.get("state")]
+    parts, lat, lon = match
     found = {"label": ", ".join(dict.fromkeys(p for p in parts if p)), "lat": lat, "lon": lon}
     cache.set(key, found, 24 * 3600)
     return found
@@ -55,7 +90,8 @@ def _ask_router(url, body=None):
     try:
         return _get_json(url, body, timeout=40)
     except HTTPError as error:
-        if error.code == 429:
+        log.warning("%s answered %s", url.split("?")[0][:60], error.code)
+        if error.code in (403, 429):
             raise PlanError("The routing service is busy. Please try again in a minute.") from error
         raise PlanError("No truck route was found between these places for this load.") from error
     except (URLError, TimeoutError, ValueError) as error:
@@ -214,6 +250,7 @@ def fetch_weather(places, first_day, last_day):
                 found.update(result)
                 cache.set_many({f"wx:{first_day}:{last_day}:{p[0]}:{p[1]}": f for p, f in result.items()}, 1800)
     except HTTPError as error:
+        log.warning("Weather answered %s", error.code)
         busy = error.code == 429
         raise PlanError("The weather service has reached its free limit. Please try again in a few minutes." if busy else "The weather service refused this trip's dates or places.") from error
     except (URLError, TimeoutError, ValueError, KeyError) as error:
