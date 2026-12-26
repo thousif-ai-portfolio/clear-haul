@@ -10,13 +10,13 @@ HEATMAP_HOURS = 48
 MAX_CELLS = 400  # Keeps one plan inside the weather service's free limit of 600 places a minute.
 
 
-def make_plan(origin_text, destination_text, departure_text, load_lb, interval):
+def make_plan(origin_text, destination_text, departure_text, load_lb, interval, supplied=None):
     with ThreadPoolExecutor(2) as pool:
         origin, destination = pool.map(services.geocode, (origin_text, destination_text))
     if abs(origin["lat"] - destination["lat"]) + abs(origin["lon"] - destination["lon"]) < 0.02:
         raise PlanError("The start and the destination are the same place.")
 
-    departure = _local_departure(origin, departure_text)
+    departure = _local_departure(origin, departure_text, supplied)
     routes = services.find_routes(origin, destination, load_lb)
     stops = [_checkpoints(r["path"], interval) for r in routes]
     corridor = _corridor([r["path"] for r in routes])
@@ -29,7 +29,7 @@ def make_plan(origin_text, destination_text, departure_text, load_lb, interval):
     last_moment = departure + timedelta(seconds=max(longest, HEATMAP_HOURS * 3600))
     first_day, last_day = departure.date() - timedelta(days=1), last_moment.date() + timedelta(days=1)
     last_day = min(last_day, datetime.now(UTC).date() + timedelta(days=15))
-    weather = services.fetch_weather(cells, first_day.isoformat(), last_day.isoformat())
+    weather = services.fetch_weather(cells, first_day.isoformat(), last_day.isoformat(), supplied)
 
     start = departure.timestamp()
     results = []
@@ -50,7 +50,7 @@ def make_plan(origin_text, destination_text, departure_text, load_lb, interval):
     }
 
 
-def _local_departure(origin, text):
+def _local_departure(origin, text, supplied):
     """The driver types the time shown on a clock at the starting place."""
     try:
         local = datetime.fromisoformat(text)
@@ -58,7 +58,7 @@ def _local_departure(origin, text):
         raise PlanError("Enter a valid departure date and time.") from error
     today = datetime.now(UTC).date().isoformat()
     place = (round(origin["lat"], 1), round(origin["lon"], 1))
-    zone = ZoneInfo(services.fetch_weather([place], today, today)[place].zone)
+    zone = ZoneInfo(services.fetch_weather([place], today, today, supplied)[place].zone)
     departure = local.replace(tzinfo=zone).astimezone(UTC)
     now = datetime.now(UTC)
     if departure < now - timedelta(hours=1):

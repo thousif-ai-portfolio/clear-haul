@@ -25,7 +25,7 @@ Tests: `python manage.py test`, and `npm test` in `frontend`.
 1. **Places.** [Photon](https://photon.komoot.io) turns the text into coordinates. If it refuses the request, [Nominatim](https://nominatim.org) does it.
 2. **Routes.** [Valhalla](https://valhalla.github.io/valhalla/) returns up to three truck routes for the load. If there are fewer, the app asks for routes through a point on each side of the main one. Near copies are dropped.
 3. **Arrival times.** Each road step has its own driving time, so arrival at a checkpoint depends on the roads before it, not on an average speed.
-4. **Weather.** [Open-Meteo](https://open-meteo.com) gives hourly wind, rain and snow at every checkpoint.
+4. **Weather.** [Open-Meteo](https://open-meteo.com) gives hourly wind, rain and snow at every checkpoint. The free limit is per address, and hosting companies share addresses. If the server is refused, the visitor’s browser fetches the weather and sends it back for that plan only.
 5. **Risk.** The worst of wind, rain and snow sets the level. The load rules can then raise it.
 6. **Recommendation.** Routes are sorted by the rules below.
 

@@ -7,6 +7,24 @@ const soon = () => {
   return new Date(d - d.getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
 };
 
+// Usually the server gets the weather. When the free service refuses it, the server lists what it needs and we fetch it here.
+async function requestPlan(form) {
+  const weather = {};
+  for (let round = 0; round < 4; round++) {
+    const response = await fetch('/api/plan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...form, weather }) })
+      .catch(() => { throw new Error('We can’t reach the server. Check your connection and try again.'); });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error ?? 'Something went wrong. Please try again.');
+    if (!data.need_weather) return data;
+    await Promise.all(data.need_weather.map(async (url) => {
+      const answer = await fetch(url).then((r) => (r.ok ? r.json() : Promise.reject())).catch(() => { throw new Error('The weather service isn’t answering. Please try again in a few minutes.'); });
+      for (const place of [answer].flat()) place.hourly.time.length = 1; // The server only needs the first hour.
+      weather[url] = answer;
+    }));
+  }
+  throw new Error('The weather service isn’t answering. Please try again in a few minutes.');
+}
+
 export default function App() {
   const [form, setForm] = useState({ origin: 'Denver, CO', destination: 'Chicago, IL', departure: soon(), load_lb: '42000', interval: '25' });
   const [plan, setPlan] = useState(null);
@@ -21,10 +39,7 @@ export default function App() {
     event.preventDefault();
     setState({ busy: true, error: '' });
     try {
-      const response = await fetch('/api/plan', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) })
-        .catch(() => { throw new Error('We can’t reach the server. Check your connection and try again.'); });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error ?? 'Something went wrong. Please try again.');
+      const data = await requestPlan(form);
       setPlan(data); setSelected(data.routes[0].id); setHour(0); setPlaying(false);
       setState({ busy: false, error: '' });
     } catch (error) { setState({ busy: false, error: error.message }); }

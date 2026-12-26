@@ -32,6 +32,14 @@ class PlanError(Exception):
     """A problem we can explain to the user."""
 
 
+class NeedWeather(Exception):
+    """The weather service has refused this server, so the visitor's browser should ask it."""
+
+    def __init__(self, urls):
+        super().__init__("weather needed")
+        self.urls = urls
+
+
 def _get_json(url, body=None, timeout=25):
     headers = {"User-Agent": "weather-routing-demo/1.0", "Content-Type": "application/json"}
     data = json.dumps(body).encode() if body else None
@@ -180,6 +188,14 @@ def truck_roads(origin, destination):
 
 
 def find_routes(origin, destination, load_lb, wanted=3):
+    key = f"routes:{origin['lat']}:{origin['lon']}:{destination['lat']}:{destination['lon']}:{load_lb}:{wanted}"
+    if not (routes := cache.get(key)):
+        routes = _find_routes(origin, destination, load_lb, wanted)
+        cache.set(key, routes, 600)
+    return routes
+
+
+def _find_routes(origin, destination, load_lb, wanted):
     ends = [{"lat": p["lat"], "lon": p["lon"]} for p in (origin, destination)]
     ask = _truck_routes if truck_roads(origin, destination) else _long_routes
     routes = []
@@ -229,30 +245,42 @@ class Forecast:
         return {"wind": wind + (wind2 - wind) * part, "gust": gust + (gust2 - gust) * part, "rain": rain, "snow": snow}
 
 
-def fetch_weather(places, first_day, last_day):
-    """Return {place: Forecast}. Places are (lat, lon) pairs."""
+def fetch_weather(places, first_day, last_day, supplied=None):
+    """Return {place: Forecast}. Places are (lat, lon) pairs.
+
+    `supplied` maps weather addresses to answers the visitor's browser fetched.
+    """
+    supplied = supplied or {}
     keys = {f"wx:{first_day}:{last_day}:{p[0]}:{p[1]}": p for p in dict.fromkeys(places)}
     found = {keys[k]: forecast for k, forecast in cache.get_many(keys).items()}
     missing = [p for p in keys.values() if p not in found]
 
-    def load(group):
+    def address(group):
         query = {
             "latitude": ",".join(str(p[0]) for p in group), "longitude": ",".join(str(p[1]) for p in group),
             "hourly": "wind_speed_10m,wind_gusts_10m,rain,showers,snowfall", "wind_speed_unit": "mph", "precipitation_unit": "inch",
             "timeformat": "unixtime", "timezone": "auto", "start_date": first_day, "end_date": last_day,
         }
-        answer = _get_json(f"{WEATHER}?{urlencode(query, safe=',')}")
+        return f"{WEATHER}?{urlencode(query, safe=',')}"
+
+    def load(group):
+        url = address(group)
+        answer = supplied.get(url) or _get_json(url)
         return dict(zip(group, map(Forecast, answer if isinstance(answer, list) else [answer])))
 
+    groups = [missing[i : i + 100] for i in range(0, len(missing), 100)]
     try:
         with ThreadPoolExecutor(4) as pool:
-            for result in pool.map(load, [missing[i : i + 100] for i in range(0, len(missing), 100)]):
+            for group, result in zip(groups, pool.map(load, groups)):
                 found.update(result)
+                if address(group) in supplied:
+                    continue  # Never share one visitor's data with another.
                 cache.set_many({f"wx:{first_day}:{last_day}:{p[0]}:{p[1]}": f for p, f in result.items()}, 1800)
     except HTTPError as error:
         log.warning("Weather answered %s", error.code)
-        busy = error.code == 429
-        raise PlanError("The weather service has reached its free limit. Please try again in a few minutes." if busy else "The weather service refused this trip's dates or places.") from error
-    except (URLError, TimeoutError, ValueError, KeyError) as error:
+        if error.code == 429:  # Hosting companies share addresses, so other apps can use up the free limit.
+            raise NeedWeather([url for url in map(address, groups) if url not in supplied]) from error
+        raise PlanError("The weather service refused this trip's dates or places.") from error
+    except (URLError, TimeoutError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
         raise PlanError("The weather service isn't answering. Please try again in a minute.") from error
     return found

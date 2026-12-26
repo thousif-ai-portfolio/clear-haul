@@ -22,6 +22,7 @@ MIDDLEWARE = [
 DATABASES = {}
 USE_TZ = True
 DATA_UPLOAD_MAX_MEMORY_SIZE = 10_000
+DATA_UPLOAD_MAX_MEMORY_SIZE = 8_000_000  # Room for weather that the browser fetched.
 CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "OPTIONS": {"MAX_ENTRIES": 8000}}}
 
 # WhiteNoise serves the built React app at the site root.

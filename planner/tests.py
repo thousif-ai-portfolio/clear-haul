@@ -6,7 +6,7 @@ from django.test import SimpleTestCase
 
 from . import plan, risk, services
 from .geo import Path, decode, miles_between, move
-from .services import Forecast, PlanError
+from .services import Forecast, NeedWeather, PlanError
 
 
 def level(wind=0, rain=0, snow=0, load=0):
@@ -92,7 +92,7 @@ class PlanApi(SimpleTestCase):
         routes = [{"path": Path([(40.0, -100.0), (40.0 + i, -99.0), (40.0, -98.0)], [0, 3600 + i, 7200 + 600 * i]), "via": f"Road {i}"} for i in range(3)]
         seen = []
 
-        def weather(cells, first, last):
+        def weather(cells, first, last, supplied=None):
             seen.append((first, last))
             start = datetime.fromisoformat(first).replace(tzinfo=UTC).timestamp()
             out = {}
@@ -129,7 +129,7 @@ class PlanApi(SimpleTestCase):
             self.assertTrue(answer.json()["error"])
 
     def test_limits_requests(self):
-        codes = [self.ask([5, 5, 5], origin="").status_code for _ in range(11)]
+        codes = [self.ask([5, 5, 5], origin="").status_code for _ in range(21)]
         self.assertEqual(codes[-2:], [400, 429])
 
 
@@ -173,3 +173,29 @@ class AddressSearch(SimpleTestCase):
         with patch.object(services, "_photon", side_effect=refused, __name__="_photon"), patch.object(services, "_nominatim", side_effect=refused, __name__="_nominatim"):
             with self.assertRaisesMessage(PlanError, "isn't answering"):
                 services.geocode("Denver, CO")
+
+
+class BrowserWeather(SimpleTestCase):
+    """The free limit is per address, and hosting companies share addresses."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_asks_the_browser_and_does_not_share_its_answer(self):
+        full = HTTPError("https://example.test", 429, "Too Many Requests", {}, None)
+        hourly = {"time": [0], **{name: [1, 1] for name in ("wind_speed_10m", "wind_gusts_10m", "rain", "showers", "snowfall")}}
+        with patch.object(services, "_get_json", side_effect=full):
+            with self.assertRaises(NeedWeather) as need:
+                services.fetch_weather([(40.0, -100.0)], "2026-12-27", "2026-12-28")
+            [url] = need.exception.urls
+            answer = {url: {"hourly": hourly, "utc_offset_seconds": 0, "timezone": "UTC"}}
+            self.assertEqual(services.fetch_weather([(40.0, -100.0)], "2026-12-27", "2026-12-28", answer)[(40.0, -100.0)].at(0)["rain"], 2)
+            with self.assertRaises(NeedWeather):
+                services.fetch_weather([(40.0, -100.0)], "2026-12-27", "2026-12-28")
+            with self.assertRaises(PlanError):
+                services.fetch_weather([(40.0, -100.0)], "2026-12-27", "2026-12-28", {url: "nonsense"})
+
+    def test_page_is_told_what_to_fetch(self):
+        with patch("planner.views.make_plan", side_effect=NeedWeather(["https://example.test/w"])):
+            body = {"origin": "A", "destination": "B", "departure": "2030-01-01T10:00", "load_lb": 1, "interval": 25}
+            self.assertEqual(self.client.post("/api/plan", body, content_type="application/json").json(), {"need_weather": ["https://example.test/w"]})
