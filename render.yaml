@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: clear-haul
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt && cd frontend && npm ci && npm run build
+    startCommand: gunicorn config.wsgi --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 120
+    healthCheckPath: /health
+    envVars:
+      - { key: PYTHON_VERSION, value: 3.13.5 }
